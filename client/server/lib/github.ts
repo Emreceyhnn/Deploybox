@@ -102,6 +102,16 @@ export const authOptions: AuthOptions = {
         return {};
       }
 
+      // "Sign out everywhere": any token issued before the user-wide
+      // revocation timestamp is dropped. Previously written but never read.
+      if (
+        token.userId &&
+        typeof token.iat === "number" &&
+        (await DenylistService.isUserSessionRevoked(token.userId, token.iat * 1000))
+      ) {
+        return {};
+      }
+
       const now = Math.floor(Date.now() / 1000);
       const exp = typeof token.exp === "number" ? token.exp : 0;
 

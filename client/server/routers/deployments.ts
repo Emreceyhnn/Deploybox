@@ -1,5 +1,5 @@
 import { router } from "../trpc";
-import { protectedProcedure } from "../trpc/procedures";
+import { devOnlyProcedure, protectedProcedure } from "../trpc/procedures";
 import { rateLimited } from "../trpc/middleware/rateLimit";
 import { TRPCError } from "@trpc/server";
 import { and, desc, eq } from "drizzle-orm";
@@ -49,7 +49,7 @@ export const deploymentsRouter = router({
       return deploymentsList;
     }),
 
-  add: protectedProcedure
+  add: devOnlyProcedure
     .input(addDeploymentSchema)
     .mutation(async ({ ctx, input }) => {
       const {
@@ -97,7 +97,7 @@ export const deploymentsRouter = router({
   // caller to own the target deployment, so one user can't pollute or fake
   // status for another user's live deployment/log stream.
 
-  simulateBuildLogs: protectedProcedure
+  simulateBuildLogs: devOnlyProcedure
     .input(z.object({ deploymentId: z.string(), message: z.string() }))
     .mutation(async ({ ctx, input }) => {
       await getOwnedDeployment(input.deploymentId, ctx.session.user.id);
@@ -108,7 +108,7 @@ export const deploymentsRouter = router({
       return { success: true, publishedTo: channel };
     }),
 
-  triggerOrchestratorJob: protectedProcedure
+  triggerOrchestratorJob: devOnlyProcedure
     .input(z.object({ deploymentId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const deployment = await getOwnedDeployment(input.deploymentId, ctx.session.user.id);

@@ -26,6 +26,10 @@ services:
     networks:
       - default
       - gateway-network
+      # Tenant apps run here, isolated from gateway-network (where shared
+      # Postgres/Redis and other services live). The orchestrator joins it
+      # only for readiness checks; gateway-nginx must join it too (README).
+      - deploybox-apps
     depends_on:
       - db
       - redis
@@ -66,6 +70,8 @@ networks:
   gateway-network:
     name: gateway-network
     external: true
+  deploybox-apps:
+    name: deploybox-apps
 
 volumes:
   db-data:

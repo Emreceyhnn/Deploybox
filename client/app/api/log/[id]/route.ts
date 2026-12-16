@@ -21,6 +21,10 @@ export async function GET(
     return new Response("Unauthorized", { status: 401 });
   }
 
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(deploymentId)) {
+    return new Response("Not found", { status: 404 });
+  }
+
   const deployment = await db.query.deployments.findFirst({
     where: eq(deployments.id, deploymentId),
     with: { project: true },
@@ -62,7 +66,18 @@ export async function GET(
         console.error("[log-stream] buffer replay failed:", err);
       }
 
+      // Proxies (Cloudflare ~100s, nginx proxy_read_timeout 60s) drop idle
+      // connections; a comment line every 25s keeps quiet builds alive.
+      const heartbeat = setInterval(() => {
+        try {
+          controller.enqueue(encoder.encode(": ping\n\n"));
+        } catch {
+          clearInterval(heartbeat);
+        }
+      }, 25_000);
+
       request.signal.addEventListener("abort", () => {
+        clearInterval(heartbeat);
         sub.removeListener("message", messageHandler);
         sub.unsubscribe(channel);
         sub.quit();

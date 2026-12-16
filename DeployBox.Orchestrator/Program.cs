@@ -70,7 +70,9 @@ builder.Services.AddScoped<IDockerBuildService, DockerBuildService>();
 builder.Services.AddScoped<IDockerContainerService, DockerContainerService>();
 builder.Services.AddScoped<IDeploymentLogService, DeploymentLogService>();
 builder.Services.AddScoped<IDeploymentStatusService, DeploymentStatusService>();
-builder.Services.AddScoped<INginxConfigService, NginxConfigService>();
+builder.Services.AddScoped<INginxConfigService>(sp => new NginxConfigService(
+    sp.GetRequiredService<ILogger<NginxConfigService>>(),
+    sp.GetRequiredService<IConfiguration>()));
 builder.Services.AddScoped<IDeploymentProcessor, DeploymentProcessor>();
 
 builder.Services.AddHostedService<Worker>();

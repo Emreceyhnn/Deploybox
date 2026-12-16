@@ -8,6 +8,7 @@ public interface IDockerContainerService
 {
     Task<(int HostPort, string? ContainerIp, int ContainerPort)> DeployContainerAsync(string imageTag, string containerName, int containerPort, string? envVars = null, CancellationToken cancelToken = default);
     Task StreamContainerLogsAsync(string containerName, Func<string, Task> onLogLine, CancellationToken cancelToken = default);
+    Task RemoveContainerAsync(string containerName, CancellationToken cancelToken = default);
 }
 
 public class DockerContainerService : IDockerContainerService
@@ -21,35 +22,42 @@ public class DockerContainerService : IDockerContainerService
         _logger = logger;
     }
 
+    public async Task RemoveContainerAsync(string containerName, CancellationToken cancelToken = default)
+    {
+        // Docker's "name" filter is a substring/regex match: filtering for
+        // "deploybox-cli" also returns "deploybox-client". Anchor it and then
+        // re-check the exact name so only this project's container is touched.
+        var candidates = await _dockerClient.Containers.ListContainersAsync(new ContainersListParameters
+        {
+            All = true,
+            Filters = new Dictionary<string, IDictionary<string, bool>>
+            {
+                ["name"] = new Dictionary<string, bool> { [$"^/{containerName}$"] = true }
+            }
+        }, cancelToken);
+
+        foreach (var container in candidates ?? [])
+        {
+            if (container.Names == null || !container.Names.Contains($"/{containerName}")) continue;
+
+            try
+            {
+                await _dockerClient.Containers.StopContainerAsync(container.ID, new ContainerStopParameters { WaitBeforeKillSeconds = 5 }, cancelToken);
+            }
+            catch
+            {
+                // Already stopped.
+            }
+
+            await _dockerClient.Containers.RemoveContainerAsync(container.ID, new ContainerRemoveParameters { Force = true }, cancelToken);
+        }
+    }
+
     public async Task<(int HostPort, string? ContainerIp, int ContainerPort)> DeployContainerAsync(string imageTag, string containerName, int containerPort, string? envVars = null, CancellationToken cancelToken = default)
     {
         try
         {
-            var existingContainers = await _dockerClient.Containers.ListContainersAsync(new ContainersListParameters
-            {
-                All = true,
-                Filters = new Dictionary<string, IDictionary<string, bool>>
-                {
-                    ["name"] = new Dictionary<string, bool> { [containerName] = true }
-                }
-            }, cancelToken);
-
-            if (existingContainers != null)
-            {
-                foreach (var container in existingContainers)
-                {
-                    try
-                    {
-                        await _dockerClient.Containers.StopContainerAsync(container.ID, new ContainerStopParameters { WaitBeforeKillSeconds = 5 }, cancelToken);
-                    }
-                    catch
-                    {
-                        // Ignore if container is already stopped
-                    }
-
-                    await _dockerClient.Containers.RemoveContainerAsync(container.ID, new ContainerRemoveParameters { Force = true }, cancelToken);
-                }
-            }
+            await RemoveContainerAsync(containerName, cancelToken);
         }
         catch (Exception ex)
         {
@@ -89,6 +97,9 @@ public class DockerContainerService : IDockerContainerService
             "HOST=0.0.0.0",
             "HOSTNAME=0.0.0.0"
         };
+        // Label so tenant containers are identifiable/auditable (and never
+        // confused with platform containers) regardless of name.
+        var labels = new Dictionary<string, string> { ["deploybox.managed"] = "true" };
 
         if (!string.IsNullOrWhiteSpace(envVars))
         {
@@ -110,7 +121,8 @@ public class DockerContainerService : IDockerContainerService
             {
                 [$"{targetPort}/tcp"] = default
             },
-            Env = envList
+            Env = envList,
+            Labels = labels
         };
 
         var hostConfig = new HostConfig
@@ -149,7 +161,11 @@ public class DockerContainerService : IDockerContainerService
         // Attach the deployed container to the shared `gateway-network` so
         // both the orchestrator's readiness check and nginx's proxy_pass can
         // reach it directly by its container IP instead of a host port.
-        var deployNetwork = Environment.GetEnvironmentVariable("DEPLOY_NETWORK") ?? "gateway-network";
+        // Should be a dedicated tenant network that only the gateway (and the
+        // orchestrator, for readiness checks) also joins — NOT the network
+        // that shared Redis/Postgres and other apps' internal services sit on.
+        // See README "Tenant network isolation".
+        var deployNetwork = Environment.GetEnvironmentVariable("DEPLOY_NETWORK") ?? "deploybox-apps";
         var networkingConfig = new NetworkingConfig
         {
             EndpointsConfig = new Dictionary<string, EndpointSettings>

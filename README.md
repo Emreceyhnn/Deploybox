@@ -115,17 +115,24 @@ lets deploys run independently of HTTP request lifecycles.
 
 ### 1. Start infrastructure (Postgres + Redis + Orchestrator)
 
+The compose file expects an external `gateway-network` (shared with the
+gateway nginx) to exist, and uses the published Docker Hub images:
+
 ```bash
-docker compose up -d
+docker network create gateway-network   # once
+cp .env.example .env                    # then fill in secrets
+docker compose up -d db redis orchestrator
 ```
 
 This starts `deploybox-db` (Postgres), `deploybox-redis`, and the
-`deploybox-orchestrator` worker (built from `DeployBox.Orchestrator/`, mounted
-against the host's `docker.sock` so it can build/run containers itself).
+`deploybox-orchestrator` worker (mounted against the host's `docker.sock`
+so it can build/run containers itself). To run your local orchestrator code
+instead of the published image, use `dotnet run` (below).
 
 ### 2. Configure environment variables
 
-Create `deploy-box-client/.env`:
+The app reads the repository-root `.env` (see `client/next.config.ts`).
+Minimum values:
 
 ```env
 NODE_ENV=development
@@ -144,7 +151,7 @@ ORCHESTRATOR_API_TOKEN=<random secret shared with the orchestrator>
 ### 3. Install dependencies and set up the database
 
 ```bash
-cd deploy-box-client
+cd client
 npm install
 npm run db:push
 ```
@@ -177,7 +184,7 @@ back to `localhost:6379`.
 cd DeployBox.Orchestrator.Tests && dotnet test
 
 # Next.js E2E (Playwright) — needs Postgres + Redis running (docker compose up -d)
-cd deploy-box-client
+cd client
 npm run test:e2e          # headless
 npm run test:e2e:ui       # interactive UI mode
 ```
@@ -204,7 +211,64 @@ protected tRPC procedures instead.
 | Reverse proxy | Nginx (vhost config generated per subdomain) | Battle-tested static + reverse-proxy routing for `<subdomain>.<domain>` |
 | E2E testing | Playwright | Drives the real browser against the real Redis/Postgres-backed app |
 
-## Known limitations / notes
+## Production deployment (single VPS)
 
-See [NOTES.md](./NOTES.md) for design decisions, where AI tooling was used,
-and known gaps.
+DeployBox runs behind a shared **gateway nginx** container that terminates
+TLS for `*.<APP_DOMAIN>` and includes every file in `/home/gateway/conf.d`.
+The orchestrator writes one vhost per tenant there as `dbx-<subdomain>.conf`
+(the `dbx-` prefix keeps tenant files from ever overwriting first-party
+configs) and reloads nginx via `docker exec gateway-nginx nginx -s reload`.
+
+Required environment (in the `PRODUCTION_ENV_FILE` GitHub secret — CI
+rewrites the server's `.env` from it on every deploy, so edit the secret,
+not the file):
+
+| Variable | Example | Notes |
+|---|---|---|
+| `DATABASE_URL` | `postgres://…@shared-postgres:5432/deploybox` | Host must resolve on the client's network |
+| `REDIS_URL` | `redis://:<pw>@shared-redis:6379` | Client **and** orchestrator must use the same Redis |
+| `ConnectionStrings__Redis` | `shared-redis:6379,password=<pw>` | Orchestrator's view of the same Redis |
+| `ClientApiUrl` | `http://deploybox-client:3000` | Container name — not `client` (collides with other stacks) |
+| `APP_DOMAIN` / `NEXT_PUBLIC_APP_DOMAIN` | `emreceyhan.xyz` | Tenant apps live at `<subdomain>.<APP_DOMAIN>` |
+| `DEPLOY_NETWORK` | `deploybox-apps` | Tenant network (see below) |
+
+### Tenant network isolation
+
+Tenant containers run untrusted code. They must **not** join the network
+that holds shared Postgres/Redis or other apps' internal services. One-time
+setup:
+
+```bash
+docker network create deploybox-apps
+docker network connect deploybox-apps gateway-nginx          # to proxy tenants
+docker network connect deploybox-apps deploybox-orchestrator # readiness checks
+```
+
+Also set a password on the shared Redis (`requirepass`) — anything that can
+reach it can push jobs to `deploy:queue`. The orchestrator re-validates
+every job (`PayloadValidator`), but the queue should not be open.
+
+### Health checks
+
+- Client: `GET /api/healthz` → `200` only when Postgres and Redis respond
+  (`503` otherwise). CI calls it inside the container after each deploy and
+  fails the job if it never turns healthy.
+- Orchestrator: CI checks the container is running and has logged that it
+  is listening to the queue.
+
+## Known limitations
+
+- **Private repositories** are not supported yet (the orchestrator clones
+  anonymously); the UI disables them.
+- **Custom domains** are not routed yet; the field was removed from the UI.
+- One orchestrator worker processes jobs sequentially (up to
+  `JobTimeoutMinutes`, default 10). A job popped from the queue is lost if
+  the orchestrator restarts mid-build; that deployment stays in its last
+  status.
+- `docker build` steps have no CPU/memory limit (only the running
+  containers do: 512 MB, 1 CPU, 256 pids).
+- Project env vars are written to `.env` in the build context, so a
+  Dockerfile that `COPY`s the whole repo bakes them into the image.
+- Nginx/TLS assume a wildcard certificate at `/etc/nginx/certs` in the
+  gateway (Cloudflare Origin CA in the reference deployment; see
+  `docs/certbot-wildcard-setup.md` for a Let's Encrypt alternative).

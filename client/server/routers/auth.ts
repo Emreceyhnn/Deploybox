@@ -2,11 +2,12 @@ import { TRPCError } from "@trpc/server";
 import { eq } from "drizzle-orm";
 import z from "zod";
 import { router } from "../trpc";
-import { protectedProcedure } from "../trpc/procedures";
+import { devOnlyProcedure, protectedProcedure } from "../trpc/procedures";
 import { rateLimited } from "../trpc/middleware/rateLimit";
 import { db } from "../db";
-import { users } from "../db/schema";
+import { projects, users } from "../db/schema";
 import { DenylistService } from "@/app/lib/denylist";
+import { queueTeardown } from "../lib/deploy";
 
 export const authRouter = router({
   me: protectedProcedure.query(async ({ ctx }) => {
@@ -49,6 +50,13 @@ export const authRouter = router({
     const userId = ctx.session.user.id;
     const jti = ctx.session.jti;
 
+    // Take every owned site offline before the rows disappear — otherwise
+    // the containers/vhosts would keep serving with no owner to stop them.
+    const owned = await db.query.projects.findMany({ where: eq(projects.ownerId, userId) });
+    for (const project of owned) {
+      await queueTeardown(project);
+    }
+
     await db.delete(users).where(eq(users.id, userId));
 
     if (jti) {
@@ -68,7 +76,7 @@ export const authRouter = router({
   // jti or userId supplied by the client — to prevent one user from revoking
   // another user's session.
 
-  revokeToken: protectedProcedure
+  revokeToken: devOnlyProcedure
     .input(
       z.object({
         expiresInSeconds: z.number().optional().default(3600), // Default 1 hour TTL
@@ -97,7 +105,7 @@ export const authRouter = router({
       };
     }),
 
-  checkTokenRevoked: protectedProcedure.query(async ({ ctx }) => {
+  checkTokenRevoked: devOnlyProcedure.query(async ({ ctx }) => {
     const jti = ctx.session.jti;
     if (!jti) {
       return { jtiOrToken: null, isRevoked: false, ttl: -2, key: null };
@@ -131,7 +139,7 @@ export const authRouter = router({
       };
     }),
 
-  checkUserRevoked: protectedProcedure.query(async ({ ctx }) => {
+  checkUserRevoked: devOnlyProcedure.query(async ({ ctx }) => {
     const userId = ctx.session.user.id;
     const isRevoked = await DenylistService.isUserSessionRevoked(userId);
 

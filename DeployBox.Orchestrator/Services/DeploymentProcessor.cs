@@ -49,6 +49,26 @@ public class DeploymentProcessor : IDeploymentProcessor
 
     public async Task ProcessDeploymentAsync(DeploymentPayload payload, CancellationToken cancellationToken)
     {
+        var validationError = PayloadValidator.Validate(payload);
+        if (validationError != null)
+        {
+            // Never act on (or echo into nginx/docker) a job that fails
+            // validation — it did not come from a legitimate client path.
+            _logger.LogWarning("Rejected queue job ({Reason}). DeploymentId: {Id}", validationError, payload.DeploymentId);
+            if (Guid.TryParse(payload.DeploymentId, out _))
+            {
+                await _statusService.UpdateStatusInDbAsync(payload.DeploymentId, DeploymentStatus.Failed,
+                    errorMessage: $"Rejected by orchestrator: {validationError}", finishedAt: DateTime.UtcNow);
+            }
+            return;
+        }
+
+        if (string.Equals(payload.TriggerType, "teardown", StringComparison.OrdinalIgnoreCase))
+        {
+            await TeardownAsync(payload.Subdomain, cancellationToken);
+            return;
+        }
+
         _logger.LogInformation("Deploy process started. DeploymentId: {Id}", payload.DeploymentId);
 
         // Every deploy clones the repo into a unique temp directory
@@ -104,9 +124,10 @@ public class DeploymentProcessor : IDeploymentProcessor
                 await _statusService.UpdateStatusInDbAsync(payload.DeploymentId, DeploymentStatus.Cloning, startedAt: DateTime.UtcNow);
                 await _logService.SendLogAsync(payload.DeploymentId, "Downloading / cloning repository...");
 
-                var repoUrl = payload.RepoFullName.StartsWith("http", StringComparison.OrdinalIgnoreCase) || Directory.Exists(payload.RepoFullName)
-                    ? payload.RepoFullName
-                    : $"https://github.com/{payload.RepoFullName}.git";
+                // RepoFullName is validated as "owner/repo"; never accept a raw
+                // URL or a local directory (which previously let a queue job
+                // copy arbitrary paths from the orchestrator's filesystem).
+                var repoUrl = $"https://github.com/{payload.RepoFullName}.git";
 
                 await _gitService.CloneRepositoryAsync(repoUrl, payload.Branch, tempPath, cancellationToken);
                 await _logService.SendLogAsync(payload.DeploymentId, "Repository cloned successfully.");
@@ -143,7 +164,8 @@ public class DeploymentProcessor : IDeploymentProcessor
                 await _logService.SendLogAsync(payload.DeploymentId, "Building Docker image...");
 
                 var commitTag = !string.IsNullOrWhiteSpace(payload.CommitSha) && payload.CommitSha.Length >= 7
-                    ? payload.CommitSha[..7]
+                    && payload.CommitSha[..7].All(Uri.IsHexDigit)
+                    ? payload.CommitSha[..7].ToLowerInvariant()
                     : payload.DeploymentId[..8];
 
                 imageTag = string.IsNullOrWhiteSpace(payload.ImageTag) || payload.ImageTag == "latest"
@@ -170,7 +192,7 @@ public class DeploymentProcessor : IDeploymentProcessor
 
             await _statusService.UpdateStatusInDbAsync(payload.DeploymentId, DeploymentStatus.Deployed);
             await _logService.SendLogAsync(payload.DeploymentId, "Starting container...");
-            var containerName = $"deploybox-{payload.Subdomain}";
+            var containerName = ContainerNameFor(payload.Subdomain);
 
             var (hostPort, containerIp, actualContainerPort) = await _dockerContainerService.DeployContainerAsync(imageTag, containerName, payload.ContainerPort, payload.EnvVars, cancellationToken);
             await _logService.SendLogAsync(payload.DeploymentId, $"Container started successfully (Host Port: {hostPort}).");
@@ -209,7 +231,7 @@ public class DeploymentProcessor : IDeploymentProcessor
             if (_nginxConfigService != null)
             {
                 await _nginxConfigService.CreateAndEnableConfigAsync(payload.Subdomain, containerIp, actualContainerPort, cancellationToken);
-                await _logService.SendLogAsync(payload.DeploymentId, $"Nginx configuration written to /etc/nginx/conf.d/{payload.Subdomain}.conf.");
+                await _logService.SendLogAsync(payload.DeploymentId, "Routing configured.");
             }
 
             var appDomain = _configuration?["AppDomain"]
@@ -268,6 +290,28 @@ public class DeploymentProcessor : IDeploymentProcessor
             }
         }
     }
+
+    private async Task TeardownAsync(string subdomain, CancellationToken cancellationToken)
+    {
+        _logger.LogInformation("Tearing down project at subdomain {Subdomain}.", subdomain);
+        try
+        {
+            if (_nginxConfigService != null)
+            {
+                await _nginxConfigService.RemoveConfigAsync(subdomain, cancellationToken);
+            }
+            await _dockerContainerService.RemoveContainerAsync(ContainerNameFor(subdomain), cancellationToken);
+            await _dockerBuildService.PruneOldImagesAsync(subdomain, keepImageTag: "", keepCount: 0, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Teardown failed for subdomain {Subdomain}.", subdomain);
+        }
+    }
+
+    // Prefixed with "deploybox-app-" so a tenant's container can never share
+    // a name with the platform's own containers (deploybox-client, ...).
+    internal static string ContainerNameFor(string subdomain) => $"deploybox-app-{subdomain}";
 
     // A plain TCP connect is not a reliable readiness signal under Docker
     // Desktop/WSL2's port-forwarding (docker-proxy/vpnkit): the host accepts

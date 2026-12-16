@@ -21,6 +21,7 @@ import {
 import { LockOutlined, LinkOutlined, FolderOutlined, CloseRounded } from "@mui/icons-material";
 import { trpc } from "@/app/lib/trpc/client";
 import { colors } from "@/app/theme";
+import { SUBDOMAIN_PATTERN, isReservedSubdomain } from "@/server/validations/projects";
 
 type AddProjectDialogProps = {
   open: boolean;
@@ -49,14 +50,13 @@ const fieldSx = {
   "& .MuiInputLabel-root": { color: colors.textMuted },
 };
 
-const SUBDOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])?$/;
-
 function validateSubdomain(value: string): string | null {
   if (!value) return null;
   if (value.length < 3 || value.length > 63) return "Must be 3-63 characters";
   if (!SUBDOMAIN_PATTERN.test(value)) {
     return "Lowercase letters, numbers, hyphens only — can't start/end with a hyphen";
   }
+  if (isReservedSubdomain(value)) return "This subdomain is reserved";
   return null;
 }
 
@@ -102,7 +102,6 @@ export function AddProjectDialog({ open, onClose }: AddProjectDialogProps) {
     addProject.mutate({
       githubRepo: githubRepo.startsWith("http") ? githubRepo : `https://github.com/${githubRepo}`,
       subdomain: form.subdomain.trim(),
-      customDomain: form.customDomain.trim() || undefined,
       containerPort: Number(form.containerPort),
       envVars: form.envVars.trim() || undefined,
       isActive: true,
@@ -230,6 +229,8 @@ export function AddProjectDialog({ open, onClose }: AddProjectDialogProps) {
               <Autocomplete
                 options={repos.data ?? []}
                 getOptionLabel={(repo) => repo.fullName}
+                // The orchestrator clones anonymously; private repos can't deploy yet.
+                getOptionDisabled={(repo) => repo.private}
                 loading={repos.isLoading}
                 value={repos.data?.find((repo) => repo.fullName === form.githubRepo) ?? null}
                 onChange={(_, repo) =>
@@ -271,7 +272,7 @@ export function AddProjectDialog({ open, onClose }: AddProjectDialogProps) {
                         <Chip
                           size="small"
                           icon={<LockOutlined sx={{ fontSize: 12 }} />}
-                          label="Private"
+                          label="Private · not supported yet"
                           sx={{
                             height: 20,
                             fontSize: "11px",
@@ -337,15 +338,6 @@ export function AddProjectDialog({ open, onClose }: AddProjectDialogProps) {
               />
 
               <Stack direction="row" spacing={2}>
-                <TextField
-                  label="Custom domain"
-                  placeholder="app.example.com (optional)"
-                  value={form.customDomain}
-                  onChange={(e) => setForm((f) => ({ ...f, customDomain: e.target.value }))}
-                  fullWidth
-                  sx={fieldSx}
-                />
-
                 <TextField
                   label="Container port"
                   type="number"
