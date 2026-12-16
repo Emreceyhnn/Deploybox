@@ -70,15 +70,19 @@ public class DockerContainerService : IDockerContainerService
             var imageInspect = await _dockerClient.Images.InspectImageAsync(imageTag, cancelToken);
             if (imageInspect?.Config?.ExposedPorts != null && imageInspect.Config.ExposedPorts.Count > 0)
             {
-                var firstExposed = imageInspect.Config.ExposedPorts.Keys.FirstOrDefault();
-                if (!string.IsNullOrEmpty(firstExposed))
-                {
-                    var portStr = firstExposed.Split('/')[0];
-                    if (int.TryParse(portStr, out var expPort) && expPort > 0)
-                    {
-                        targetPort = expPort;
-                    }
-                }
+                var exposed = imageInspect.Config.ExposedPorts.Keys
+                    .Select(k => int.TryParse(k.Split('/')[0], out var p) ? p : 0)
+                    .Where(p => p > 0)
+                    .ToList();
+
+                // Images often inherit EXPOSE from their base (nginx:alpine
+                // exposes 80 even when the app's Dockerfile says 8080), and
+                // the dictionary order is arbitrary. Prefer the port the user
+                // configured when the image exposes it; else a single
+                // unambiguous port; else the last one (closest to the app).
+                if (containerPort > 0 && exposed.Contains(containerPort)) targetPort = containerPort;
+                else if (exposed.Count == 1) targetPort = exposed[0];
+                else if (exposed.Count > 1) targetPort = exposed.Max();
             }
         }
         catch (Exception ex)
@@ -150,6 +154,14 @@ public class DockerContainerService : IDockerContainerService
             // capabilities except what a normal web server/runtime needs, and
             // block privilege escalation via setuid binaries.
             CapDrop = new List<string> { "ALL" },
+            // Add back only what typical runtimes need at startup: official
+            // images (nginx, postgres-style entrypoints, node w/ gosu…) chown
+            // their dirs and drop to an unprivileged user. Dropping these
+            // too made such containers crash immediately ("chown ...
+            // Operation not permitted"). Still excluded vs Docker's default
+            // set: NET_RAW, MKNOD, SYS_CHROOT, AUDIT_WRITE, SETFCAP, SETPCAP,
+            // FSETID, KILL.
+            CapAdd = new List<string> { "CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "NET_BIND_SERVICE" },
             SecurityOpt = new List<string> { "no-new-privileges:true" },
         };
 

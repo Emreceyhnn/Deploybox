@@ -206,7 +206,7 @@ public class DockerfileGeneratorService : IDockerfileGeneratorService
         return $"""
             FROM nginx:alpine
             COPY . /usr/share/nginx/html
-            RUN sed -i 's/listen\\s*80;/listen {containerPort};/' /etc/nginx/conf.d/default.conf
+            RUN sed -i -E 's/listen[[:space:]]+80;/listen {containerPort};/; s/listen[[:space:]]+\[::\]:80;/listen [::]:{containerPort};/' /etc/nginx/conf.d/default.conf
             EXPOSE {containerPort}
             CMD ["nginx", "-g", "daemon off;"]
             """;
