@@ -81,8 +81,18 @@ export async function getRepo(params: {
     throw new Error(`Failed to look up GitHub repo (${res.status}): ${body}`);
   }
 
-  const data = (await res.json()) as { id: number; default_branch: string };
-  return { id: String(data.id), defaultBranch: data.default_branch };
+  const data = (await res.json()) as {
+    id: number;
+    default_branch: string;
+    full_name: string;
+    private: boolean;
+  };
+  return {
+    id: String(data.id),
+    defaultBranch: data.default_branch,
+    fullName: data.full_name,
+    isPrivate: data.private,
+  };
 }
 
 export async function createRepoWebhook(params: {

@@ -1,11 +1,17 @@
 import { TRPCError } from "@trpc/server";
 import { middleware } from "..";
+import { DeployLockError } from "@/server/lib/deploy";
 
 export const errorHandler = middleware(async ({ path, type, next }) => {
   const result = await next();
 
   if (!result.ok) {
     const { error } = result;
+
+    const cause = error.cause ?? error;
+    if (cause instanceof DeployLockError) {
+      throw new TRPCError({ code: "CONFLICT", message: cause.message });
+    }
 
     if (!(error instanceof TRPCError)) {
       console.error(`[trpc] unhandled error in ${type} ${path}:`, error);

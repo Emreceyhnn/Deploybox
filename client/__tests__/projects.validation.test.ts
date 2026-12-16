@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { addProjectSchema } from "@/server/validations/projects";
+import { addProjectSchema, envVarKeySchema, envVarValueSchema } from "@/server/validations/projects";
 
 const VALID_BASE = {
   githubRepo: "https://github.com/user/repo",
@@ -88,6 +88,31 @@ describe("addProjectSchema - subdomain", () => {
     expect(result.success).toBe(false);
     const paths = result.error!.issues.map((i) => i.path[0]);
     expect(paths).toContain("subdomain");
+  });
+});
+
+describe("addProjectSchema - platform/infra names", () => {
+  it.each(["deploybox", "client", "orchestrator", "randevum", "documind", "deploybox-staging", "randevum-api"])(
+    "rejects reserved/infra subdomain %s",
+    (subdomain) => {
+      expect(addProjectSchema.safeParse({ ...VALID_BASE, subdomain }).success).toBe(false);
+    },
+  );
+
+  it.each(["-abc", "abc-", "a.b.c", "abc\nserver"])("rejects malformed subdomain %j", (subdomain) => {
+    expect(addProjectSchema.safeParse({ ...VALID_BASE, subdomain }).success).toBe(false);
+  });
+});
+
+describe("env var schemas", () => {
+  it("rejects values containing newlines (line injection)", () => {
+    expect(envVarValueSchema.safeParse("x\nEVIL=1").success).toBe(false);
+    expect(envVarValueSchema.safeParse("plain value").success).toBe(true);
+  });
+
+  it("rejects invalid keys", () => {
+    expect(envVarKeySchema.safeParse("A=B").success).toBe(false);
+    expect(envVarKeySchema.safeParse("DATABASE_URL").success).toBe(true);
   });
 });
 

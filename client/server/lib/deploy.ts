@@ -8,6 +8,33 @@ import { getProjectEnvVarsAsText } from "./envVars";
 
 type Project = InferSelectModel<typeof projects>;
 
+export class DeployLockError extends Error {
+  constructor() {
+    super("Another deployment is already being queued for this project. Try again shortly.");
+    this.name = "DeployLockError";
+  }
+}
+
+/**
+ * Asks the orchestrator to take a project offline: stop/remove its
+ * container, delete its nginx vhost and reload the gateway. Used when a
+ * project is deleted or deactivated — without it the app stayed publicly
+ * reachable forever after the user "deleted" it.
+ */
+export async function queueTeardown(project: Pick<Project, "id" | "subdomain">) {
+  // Supersede any in-flight deploy so it doesn't bring the site back up.
+  await redis.set(`deploy:latest:${project.id}`, `teardown:${crypto.randomUUID()}`);
+  await redis.rpush(
+    "deploy:queue",
+    JSON.stringify({
+      DeploymentId: crypto.randomUUID(),
+      ProjectId: project.id,
+      Subdomain: project.subdomain,
+      TriggerType: "teardown",
+    }),
+  );
+}
+
 export async function queueDeployment(
   project: Project,
   input: {
@@ -33,7 +60,7 @@ export async function queueDeployment(
   const acquired = await redis.set(lockKey, lockValue, "EX", 15, "NX");
 
   if (!acquired) {
-    throw new Error("Another deployment is already being queued for this project. Try again shortly.");
+    throw new DeployLockError();
   }
 
   try {

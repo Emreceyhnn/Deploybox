@@ -35,6 +35,9 @@ export function DeploymentLogsPanel({ deploymentId }: DeploymentLogsPanelProps) 
     const es = new EventSource(`/api/log/${encodeURIComponent(deploymentId)}`);
 
     es.onopen = () => {
+      // The server replays the full buffered history on every (re)connect,
+      // so start from a clean slate instead of appending duplicates.
+      setLogs([]);
       setConnectionState("open");
     };
 

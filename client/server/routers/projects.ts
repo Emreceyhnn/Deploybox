@@ -5,7 +5,7 @@ import { protectedProcedure } from "../trpc/procedures";
 import { rateLimited } from "../trpc/middleware/rateLimit";
 import { db } from "../db";
 import { deployments, projects, users } from "../db/schema";
-import { addProjectSchema } from "../validations/projects";
+import { addProjectSchema, envVarKeySchema, envVarValueSchema } from "../validations/projects";
 import {
   createRepoWebhook,
   deleteRepoWebhook,
@@ -14,7 +14,7 @@ import {
   listUserRepos,
 } from "../lib/githubApi";
 import { decryptSecret, encryptSecret } from "../lib/crypto";
-import { queueDeployment } from "../lib/deploy";
+import { queueDeployment, queueTeardown } from "../lib/deploy";
 import {
   deleteProjectEnvVar,
   getProjectEnvVarsList,
@@ -113,7 +113,7 @@ export const projectsRouter = router({
 
       const accessToken = decryptSecret(owner.accessTokenEncrypted);
 
-      let repoInfo: { id: string; defaultBranch: string };
+      let repoInfo: { id: string; defaultBranch: string; fullName: string; isPrivate: boolean };
       try {
         repoInfo = await getRepo({
           accessToken,
@@ -124,6 +124,28 @@ export const projectsRouter = router({
         throw new TRPCError({
           code: "BAD_REQUEST",
           message: `Could not look up GitHub repo: ${error instanceof Error ? error.message : "unknown error"}`,
+        });
+      }
+
+      // The orchestrator clones anonymously over HTTPS, so a private repo
+      // would always fail at the clone step. Reject it up front with a clear
+      // message instead of creating a project that can never deploy.
+      if (repoInfo.isPrivate) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Private repositories are not supported yet. Make the repository public or pick another one.",
+        });
+      }
+
+      // One repo → one project: the webhook handler looks projects up by repo
+      // name, so a second project on the same repo would never receive pushes.
+      const existingForRepo = await db.query.projects.findFirst({
+        where: eq(projects.repoFullName, repoInfo.fullName),
+      });
+      if (existingForRepo) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "This repository is already connected to a DeployBox project.",
         });
       }
 
@@ -156,7 +178,9 @@ export const projectsRouter = router({
           .insert(projects)
           .values({
             ownerId: id,
-            repoFullName: `${repoOwner}/${repoName}`,
+            // Canonical casing from GitHub — webhook payloads use it, and the
+            // lookup in the webhook handler is an exact match.
+            repoFullName: repoInfo.fullName,
             repoId: repoInfo.id,
             defaultBranch: repoInfo.defaultBranch,
             subdomain,
@@ -251,6 +275,12 @@ export const projectsRouter = router({
         throw new TRPCError({ code: "NOT_FOUND" });
       }
 
+      // Deactivating must actually take the site offline (it used to only
+      // stop future webhook deploys while the old container kept serving).
+      if (!isActive) {
+        await queueTeardown(updated);
+      }
+
       return updated;
     }),
 
@@ -268,6 +298,8 @@ export const projectsRouter = router({
       if (!deleted) {
         throw new TRPCError({ code: "NOT_FOUND" });
       }
+
+      await queueTeardown(deleted);
 
       if (deleted.webhookId) {
         const owner = await db.query.users.findFirst({ where: eq(users.id, userId) });
@@ -299,7 +331,7 @@ export const projectsRouter = router({
     }),
 
   setEnvVar: protectedProcedure
-    .input(z.object({ projectId: z.string(), key: z.string().min(1), value: z.string() }))
+    .input(z.object({ projectId: z.string().uuid(), key: envVarKeySchema, value: envVarValueSchema }))
     .mutation(async ({ ctx, input }) => {
       await getOwnedProject(input.projectId, ctx.session.user.id);
       await upsertProjectEnvVar(input.projectId, input.key, input.value);
@@ -307,7 +339,7 @@ export const projectsRouter = router({
     }),
 
   deleteEnvVar: protectedProcedure
-    .input(z.object({ projectId: z.string(), key: z.string().min(1) }))
+    .input(z.object({ projectId: z.string().uuid(), key: envVarKeySchema }))
     .mutation(async ({ ctx, input }) => {
       await getOwnedProject(input.projectId, ctx.session.user.id);
       await deleteProjectEnvVar(input.projectId, input.key);

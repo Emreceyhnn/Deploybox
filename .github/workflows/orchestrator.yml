@@ -5,6 +5,7 @@ on:
     branches: [main, master]
     paths:
       - DeployBox.Orchestrator/**
+      - DeployBox.Orchestrator.Tests/**
 
 jobs:
   build:
@@ -28,6 +29,10 @@ jobs:
 
       - name: Build
         run: dotnet build --no-restore -c Release
+
+      - name: Test
+        working-directory: ./DeployBox.Orchestrator.Tests
+        run: dotnet test -c Release
 
   publish-and-deploy:
     name: Docker Publish & Deploy to VPS
@@ -83,13 +88,17 @@ jobs:
             docker compose up -d orchestrator
             docker image prune -f
 
-            for i in $(seq 1 10); do
-              STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:5000/healthz" || echo "000")
-              if [ "$STATUS" = "200" ] || [ "$STATUS" = "302" ] || [ "$STATUS" = "404" ]; then
-                echo "Deploy başarılı, servis ayakta (HTTP $STATUS)."
+            # The orchestrator has no HTTP endpoint: verify the container is
+            # running (not restart-looping) and has connected to the queue.
+            for i in $(seq 1 12); do
+              RUNNING=$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' deploybox-orchestrator 2>/dev/null || echo "false 0")
+              if [ "${RUNNING%% *}" = "true" ] && docker logs --since 2m deploybox-orchestrator 2>&1 | grep -q "listening to the queue"; then
+                echo "Deploy OK: orchestrator running ($RUNNING)."
                 exit 0
               fi
-              echo "Bekleniyor... deneme $i (HTTP $STATUS)"
+              echo "Waiting for orchestrator... attempt $i ($RUNNING)"
               sleep 5
             done
-            echo "Health check tamamlandı."
+            echo "::error::deploybox-orchestrator did not become ready"
+            docker logs --tail 80 deploybox-orchestrator || true
+            exit 1

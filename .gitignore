@@ -7,6 +7,8 @@
 # .NET
 DeployBox.Orchestrator/bin/
 DeployBox.Orchestrator/obj/
+DeployBox.Orchestrator.Tests/bin/
+DeployBox.Orchestrator.Tests/obj/
 DeployBox.Orchestrator/appsettings.Development.json
 DeployBox.Orchestrator/appsettings.*.local.json
 *.user

@@ -4,6 +4,7 @@ import { deployments, deploymentStatusEnum } from "@/server/db/schema";
 import { eq } from "drizzle-orm";
 import type { InferInsertModel } from "drizzle-orm";
 import z from "zod";
+import { createHash, timingSafeEqual } from "crypto";
 
 const VALID_STATUSES = deploymentStatusEnum.enumValues;
 
@@ -28,8 +29,15 @@ function isAuthorized(request: Request): boolean {
   if (!expected) return false;
 
   const provided = request.headers.get("x-orchestrator-token");
-  return provided === expected;
+  if (!provided) return false;
+
+  // Constant-time compare (hash first so lengths always match).
+  const a = createHash("sha256").update(provided).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
 }
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function PATCH(
   request: Request,
@@ -42,7 +50,7 @@ export async function PATCH(
   try {
     const params = await props.params;
     const deploymentId = params.id;
-    if (!deploymentId) {
+    if (!deploymentId || !UUID_PATTERN.test(deploymentId)) {
       return NextResponse.json(
         { success: false, error: "Deployment ID is required" },
         { status: 400 }
