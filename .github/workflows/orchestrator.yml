@@ -88,13 +88,23 @@ jobs:
             docker compose up -d orchestrator
             docker image prune -f
 
-            # The orchestrator has no HTTP endpoint: verify the container is
-            # running (not restart-looping) and has connected to the queue.
+            # The orchestrator has no HTTP endpoint. "listening to the queue"
+            # is logged at startup *before* the first Redis call, so also give
+            # the worker time to poll and require no Redis connection errors.
+            sleep 20
             for i in $(seq 1 12); do
               RUNNING=$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' deploybox-orchestrator 2>/dev/null || echo "false 0")
-              if [ "${RUNNING%% *}" = "true" ] && docker logs --since 2m deploybox-orchestrator 2>&1 | grep -q "listening to the queue"; then
-                echo "Deploy OK: orchestrator running ($RUNNING)."
+              LOGS=$(docker logs --since 3m deploybox-orchestrator 2>&1)
+              if [ "${RUNNING%% *}" = "true" ] \
+                && echo "$LOGS" | grep -q "listening to the queue" \
+                && ! echo "$LOGS" | grep -qE "RedisConnectionException|Unexpected error occurred while listening"; then
+                echo "Deploy OK: orchestrator running ($RUNNING) and polling Redis."
                 exit 0
+              fi
+              if echo "$LOGS" | grep -qE "RedisConnectionException"; then
+                echo "::error::orchestrator cannot reach Redis (check ConnectionStrings__Redis / REDIS_URL)"
+                echo "$LOGS" | tail -20
+                exit 1
               fi
               echo "Waiting for orchestrator... attempt $i ($RUNNING)"
               sleep 5
