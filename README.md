@@ -104,80 +104,77 @@ lets deploys run independently of HTTP request lifecycles.
 
 ## Getting started
 
+> `docker-compose.yml` in the repo root is the **production** file for the VPS (prebuilt images from Docker Hub,
+> an external `gateway-network`, the host's Nginx `conf.d` mounted into the orchestrator). For local development
+> run only the databases from it and start the app and the orchestrator from source, as described below.
+
 ### Prerequisites
 
 - Node.js 20+
 - .NET 10 SDK
-- Docker (the Orchestrator builds/runs images via the Docker Engine API, so
-  Docker must be running — either natively or via Docker Desktop)
-- A GitHub OAuth App (for sign-in) and, if you want real webhooks, a publicly
-  reachable `NEXTAUTH_URL`
+- Docker running (Postgres and Redis run in containers; the orchestrator also builds/runs images via the Docker Engine API)
+- A GitHub OAuth App (for sign-in). Use `http://localhost:3000` as the homepage URL and
+  `http://localhost:3000/api/auth/callback/github` as the authorization callback URL. If you want real
+  webhooks, use a publicly reachable `NEXTAUTH_URL` instead.
 
-### 1. Start infrastructure (Postgres + Redis + Orchestrator)
+### 1. Create the environment file
 
-```bash
-docker compose up -d
+Copy `.env.example` to `.env` in the repository root, then copy it again to `client/.env`.
+Fill in the placeholders (OAuth client id/secret, random secrets, passwords). Notes:
+
+- Set `POSTGRES_PASSWORD` and `REDIS_PASSWORD` first, `docker compose` refuses to start without them.
+- Use the **same value** for `NEXTAUTH_SECRET` and `JWT_SECRET`. Sessions are signed with `NEXTAUTH_SECRET`
+  but verified in `client/proxy.ts` with `JWT_SECRET`; different values make sign-in loop back to `/auth`.
+- `ENCRYPTION_KEY` must be different from the two above (it protects tokens at rest).
+
+### 2. Start Postgres and Redis
+
+The compose file does not publish database ports. Add a local `docker-compose.override.yml`:
+
+```yaml
+services:
+  db:
+    ports: ["127.0.0.1:5432:5432"]
+  redis:
+    ports: ["127.0.0.1:6379:6379"]
 ```
 
-This starts `deploybox-db` (Postgres), `deploybox-redis`, and the
-`deploybox-orchestrator` worker (built from `DeployBox.Orchestrator/`, mounted
-against the host's `docker.sock` so it can build/run containers itself).
-
-### 2. Configure environment variables
-
-Create `deploy-box-client/.env`:
-
-```env
-NODE_ENV=development
-DATABASE_URL=postgres://postgres:<password>@localhost:5432/deploybox
-GITHUB_CLIENT_ID=<your GitHub OAuth app client id>
-GITHUB_SECRET_KEY=<your GitHub OAuth app client secret>
-JWT_SECRET=<random 32+ byte secret>
-# Separate from JWT_SECRET on purpose — this one protects data at rest
-# (GitHub tokens, webhook secrets) and must be independently rotatable.
-ENCRYPTION_KEY=<random 32+ byte secret, different from JWT_SECRET>
-REDIS_URL=redis://:<password>@localhost:6379
-NEXTAUTH_URL=http://localhost:3000
-ORCHESTRATOR_API_TOKEN=<random secret shared with the orchestrator>
+```bash
+docker compose up -d db redis
 ```
 
 ### 3. Install dependencies and set up the database
 
 ```bash
-cd deploy-box-client
+cd client
 npm install
 npm run db:push
 ```
 
-### 4. Run the app
+### 4. Run the app and the orchestrator
 
 ```bash
+# terminal 1 (from client/)
 npm run dev
-```
 
-Open [http://localhost:3000](http://localhost:3000), sign in with GitHub, and
-connect a repository — or use `/playground` (dev-only) to drive the Redis
-pub/sub + SSE log pipeline directly without needing a real repo or GitHub
-OAuth.
-
-### Running the Orchestrator outside Docker (optional, for development)
-
-```bash
+# terminal 2: load the root .env into the shell first, then
 cd DeployBox.Orchestrator
 dotnet run
 ```
 
-It reads `ConnectionStrings:Redis` from configuration/user-secrets and falls
-back to `localhost:6379`.
+The orchestrator reads `ConnectionStrings__Redis` (see `.env.example`) and falls back to `localhost:6379`.
+
+Open [http://localhost:3000](http://localhost:3000), sign in with GitHub, and connect a repository, or use
+`/playground` (dev-only) to drive the Redis pub/sub + SSE log pipeline without a real repo or GitHub OAuth.
+Note: the orchestrator's Nginx step writes to `/etc/nginx/conf.d` and uses `docker.sock`, so a full deploy is
+intended for a Linux host (VPS); the local setup above is verified up to sign-in and the projects dashboard.
 
 ### Tests
 
 ```bash
-# .NET unit/integration tests
-cd DeployBox.Orchestrator.Tests && dotnet test
-
-# Next.js E2E (Playwright) — needs Postgres + Redis running (docker compose up -d)
-cd deploy-box-client
+# From client/. E2E (Playwright) needs Postgres + Redis running (step 2)
+cd client
+npm test                  # unit tests (Vitest)
 npm run test:e2e          # headless
 npm run test:e2e:ui       # interactive UI mode
 ```
@@ -206,5 +203,5 @@ protected tRPC procedures instead.
 
 ## Known limitations / notes
 
-See [NOTES.md](./NOTES.md) for design decisions, where AI tooling was used,
-and known gaps.
+- The repository root `docker-compose.yml` targets the production VPS; local development uses the steps above.
+- A full deploy (Nginx vhost + Docker socket) is only exercised on Linux.
